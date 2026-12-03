@@ -45,7 +45,7 @@ jobs:
     steps:
       - name: Préparer les fichiers et la fonction de notification
         run: |
-          printf '%s\n' "$SSH_PUBLIC_KEY" > "$RUNNER_TEMP/oracle_a1.pub"
+          printf '%s\n' "$SSH_PUBLIC_KEY" | tr -d '\r' > "$RUNNER_TEMP/oracle_a1.pub"
           cat > "$RUNNER_TEMP/notify.sh" <<'EOF'
           #!/usr/bin/env bash
           CODE=$(curl -sS --max-time 20 -o "$RUNNER_TEMP/tg.json" -w '%{http_code}' -X POST \
@@ -61,6 +61,24 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: |
           "$RUNNER_TEMP/notify.sh" "▶️ L'automatisation OCI A1 a démarré (tentative toutes les 10 minutes)."
+
+      - name: Diagnostic du format des secrets (aucune valeur complète affichée)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          check_id() {
+            local name="$1"; local val="${!name}"
+            local ws="non"
+            case "$val" in *[[:space:]]*) ws="OUI";; esac
+            echo "$name : longueur=${#val}, espaces/retours=$ws, début=$(printf '%s' "$val" | cut -c1-28)"
+          }
+          check_id OCI_COMPARTMENT_ID
+          check_id OCI_SUBNET_ID
+          check_id IMAGE_ID
+          check_id OCI_CLI_USER
+          check_id OCI_CLI_TENANCY
+          ws="non"; case "$AD_NAME" in *[[:space:]]*) ws="OUI";; esac
+          echo "AD_NAME : longueur=${#AD_NAME}, espaces/retours=$ws"
+          echo "SSH_PUBLIC_KEY : début=$(printf '%s' "$SSH_PUBLIC_KEY" | cut -c1-12), lignes=$(printf '%s\n' "$SSH_PUBLIC_KEY" | wc -l)"
 
       - name: Installer l'OCI CLI
         run: pip install --quiet oci-cli
@@ -101,6 +119,9 @@ jobs:
         run: |
           set -uo pipefail
           set +e   # le shell GitHub est "bash -e" : sans cela, le script s'arrête avant la gestion d'erreur
+          for v in OCI_COMPARTMENT_ID OCI_SUBNET_ID IMAGE_ID AD_NAME; do
+            export "$v=$(printf '%s' "${!v}" | tr -d '[:space:]')"
+          done
           oci compute instance launch \
             --compartment-id "$OCI_COMPARTMENT_ID" \
             --availability-domain "$AD_NAME" \
