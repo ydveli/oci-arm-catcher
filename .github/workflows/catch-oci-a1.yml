@@ -1,0 +1,133 @@
+name: Catch OCI A1
+
+# À placer dans : .github/workflows/catch-oci-a1.yml
+# Tente toutes les 10 minutes de créer une instance VM.Standard.A1.Flex
+# (Ubuntu ARM64, 2 OCPU, 12 Go, volume 50 Go) et notifie via Telegram.
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write   # nécessaire pour que le workflow puisse se désactiver après succès
+
+concurrency:
+  group: catch-oci-a1
+  cancel-in-progress: false
+
+jobs:
+  catch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Authentification OCI (lues automatiquement par l'OCI CLI)
+      OCI_CLI_USER: ${{ secrets.OCI_CLI_USER }}
+      OCI_CLI_TENANCY: ${{ secrets.OCI_CLI_TENANCY }}
+      OCI_CLI_FINGERPRINT: ${{ secrets.OCI_CLI_FINGERPRINT }}
+      OCI_CLI_REGION: ${{ secrets.OCI_CLI_REGION }}
+      OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_CLI_KEY_CONTENT }}
+      # Paramètres de la VM
+      OCI_COMPARTMENT_ID: ${{ secrets.OCI_COMPARTMENT_ID }}
+      OCI_SUBNET_ID: ${{ secrets.OCI_SUBNET_ID }}
+      IMAGE_ID: ${{ secrets.IMAGE_ID }}
+      AD_NAME: ${{ secrets.AD_NAME }}
+      SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
+      # Telegram
+      TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+      TELEGRAM_USER_ID: ${{ secrets.TELEGRAM_USER_ID }}
+      # "true" = un message Telegram à chaque tentative refusée pour manque de capacité
+      # (attention : cela peut représenter jusqu'à 144 messages par jour)
+      NOTIFY_CAPACITY: "false"
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Préparer les fichiers et la fonction de notification
+        run: |
+          printf '%s\n' "$SSH_PUBLIC_KEY" > "$RUNNER_TEMP/oracle_a1.pub"
+          cat > "$RUNNER_TEMP/notify.sh" <<'EOF'
+          #!/usr/bin/env bash
+          curl -sS --max-time 20 -X POST \
+            "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_USER_ID}" \
+            --data-urlencode "text=$1" > /dev/null || true
+          EOF
+          chmod +x "$RUNNER_TEMP/notify.sh"
+
+      - name: Notification de démarrage (lancement manuel uniquement)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          "$RUNNER_TEMP/notify.sh" "▶️ L'automatisation OCI A1 a démarré (tentative toutes les 10 minutes)."
+
+      - name: Installer l'OCI CLI
+        run: pip install --quiet oci-cli
+
+      - name: Vérifier qu'aucune instance A1 n'existe déjà
+        run: |
+          set -uo pipefail
+          COUNT=$(oci compute instance list \
+            --compartment-id "$OCI_COMPARTMENT_ID" --all \
+            --query 'data[?shape==`VM.Standard.A1.Flex` && "lifecycle-state"!=`TERMINATED`] | length(@)' \
+            --raw-output 2>"$RUNNER_TEMP/list_err.txt")
+          if ! [[ "$COUNT" =~ ^[0-9]+$ ]]; then
+            MSG=$(head -c 600 "$RUNNER_TEMP/list_err.txt")
+            "$RUNNER_TEMP/notify.sh" "⚠️ Erreur OCI (liste des instances) :
+          $MSG"
+            exit 1
+          fi
+          if [ "$COUNT" -gt 0 ]; then
+            "$RUNNER_TEMP/notify.sh" "⏹️ Une instance A1 existe déjà : l'automatisation est arrêtée."
+            gh workflow disable "Catch OCI A1" --repo "${{ github.repository }}" || true
+            exit 0
+          fi
+          echo "READY=1" >> "$GITHUB_ENV"
+
+      - name: Tenter de créer l'instance
+        if: env.READY == '1'
+        run: |
+          set -uo pipefail
+          oci compute instance launch \
+            --compartment-id "$OCI_COMPARTMENT_ID" \
+            --availability-domain "$AD_NAME" \
+            --subnet-id "$OCI_SUBNET_ID" \
+            --image-id "$IMAGE_ID" \
+            --display-name "ubuntu-a1-server" \
+            --shape VM.Standard.A1.Flex \
+            --shape-config '{"ocpus":2,"memoryInGBs":12}' \
+            --boot-volume-size-in-gbs 50 \
+            --assign-public-ip true \
+            --ssh-authorized-keys-file "$RUNNER_TEMP/oracle_a1.pub" \
+            --wait-for-state RUNNING \
+            --max-wait-seconds 600 \
+            > "$RUNNER_TEMP/out.json" 2> "$RUNNER_TEMP/err.txt"
+          RC=$?
+
+          if [ "$RC" -ne 0 ]; then
+            ERR=$(cat "$RUNNER_TEMP/err.txt" "$RUNNER_TEMP/out.json" 2>/dev/null)
+            if echo "$ERR" | grep -qiE 'out of host capacity|out of capacity|OutOfHostCapacity|TooManyRequests|"status": 429'; then
+              if [ "$NOTIFY_CAPACITY" = "true" ]; then
+                "$RUNNER_TEMP/notify.sh" "⏳ Pas de capacité Oracle pour le moment. Nouvelle tentative dans 10 minutes."
+              fi
+              echo "Manque de capacité : nouvelle tentative au prochain cycle."
+              exit 0
+            fi
+            "$RUNNER_TEMP/notify.sh" "❌ Erreur OCI :
+          $(echo "$ERR" | head -c 600)"
+            exit 1
+          fi
+
+          INSTANCE_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["data"]["id"])' "$RUNNER_TEMP/out.json")
+          "$RUNNER_TEMP/notify.sh" "✅ Instance créée et en cours d'exécution."
+
+          PUBLIC_IP=$(oci compute instance list-vnics --instance-id "$INSTANCE_ID" \
+            --query 'data[0]."public-ip"' --raw-output 2>/dev/null || true)
+          if [ -n "$PUBLIC_IP" ]; then
+            "$RUNNER_TEMP/notify.sh" "🌐 Adresse IP publique : $PUBLIC_IP
+          Connexion : ssh -i oracle_a1 ubuntu@$PUBLIC_IP"
+          else
+            "$RUNNER_TEMP/notify.sh" "🌐 IP publique non récupérée automatiquement : consultez la console OCI."
+          fi
+
+          gh workflow disable "Catch OCI A1" --repo "${{ github.repository }}" || true
+          "$RUNNER_TEMP/notify.sh" "⏹️ Automatisation arrêtée (workflow désactivé)."
