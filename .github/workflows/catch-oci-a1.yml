@@ -39,7 +39,7 @@ jobs:
       TELEGRAM_USER_ID: ${{ secrets.TELEGRAM_USER_ID }}
       # "true" = un message Telegram à chaque tentative refusée pour manque de capacité
       # (attention : cela peut représenter jusqu'à 144 messages par jour)
-      NOTIFY_CAPACITY: "false"
+      NOTIFY_CAPACITY: "true"
       GH_TOKEN: ${{ github.token }}
 
     steps:
