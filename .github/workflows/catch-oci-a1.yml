@@ -45,7 +45,7 @@ jobs:
     steps:
       - name: Préparer les fichiers et la fonction de notification
         run: |
-          printf '%s\n' "$SSH_PUBLIC_KEY" | tr -d '\r' > "$RUNNER_TEMP/oracle_a1.pub"
+          printf '%s\n' "$SSH_PUBLIC_KEY" | tr -d '\r' | sed '/^[[:space:]]*$/d' > "$RUNNER_TEMP/oracle_a1.pub"
           cat > "$RUNNER_TEMP/notify.sh" <<'EOF'
           #!/usr/bin/env bash
           CODE=$(curl -sS --max-time 20 -o "$RUNNER_TEMP/tg.json" -w '%{http_code}' -X POST \
