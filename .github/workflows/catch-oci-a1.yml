@@ -68,6 +68,7 @@ jobs:
       - name: Vérifier qu'aucune instance A1 n'existe déjà
         run: |
           set -uo pipefail
+          set +e   # le shell GitHub est "bash -e" : sans cela, le script s'arrête avant la gestion d'erreur
           oci compute instance list \
             --compartment-id "$OCI_COMPARTMENT_ID" --all \
             > "$RUNNER_TEMP/list.json" 2> "$RUNNER_TEMP/list_err.txt"
@@ -99,6 +100,7 @@ jobs:
         if: env.READY == '1'
         run: |
           set -uo pipefail
+          set +e   # le shell GitHub est "bash -e" : sans cela, le script s'arrête avant la gestion d'erreur
           oci compute instance launch \
             --compartment-id "$OCI_COMPARTMENT_ID" \
             --availability-domain "$AD_NAME" \
