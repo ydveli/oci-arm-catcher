@@ -48,10 +48,12 @@ jobs:
           printf '%s\n' "$SSH_PUBLIC_KEY" > "$RUNNER_TEMP/oracle_a1.pub"
           cat > "$RUNNER_TEMP/notify.sh" <<'EOF'
           #!/usr/bin/env bash
-          curl -sS --max-time 20 -X POST \
+          CODE=$(curl -sS --max-time 20 -o "$RUNNER_TEMP/tg.json" -w '%{http_code}' -X POST \
             "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${TELEGRAM_USER_ID}" \
-            --data-urlencode "text=$1" > /dev/null || true
+            --data-urlencode "text=$1") || true
+          echo "Telegram HTTP $CODE"
+          if [ "$CODE" != "200" ]; then cat "$RUNNER_TEMP/tg.json" 2>/dev/null; echo; fi
           EOF
           chmod +x "$RUNNER_TEMP/notify.sh"
 
@@ -66,16 +68,26 @@ jobs:
       - name: Vérifier qu'aucune instance A1 n'existe déjà
         run: |
           set -uo pipefail
-          COUNT=$(oci compute instance list \
+          oci compute instance list \
             --compartment-id "$OCI_COMPARTMENT_ID" --all \
-            --query 'data[?shape==`VM.Standard.A1.Flex` && "lifecycle-state"!=`TERMINATED`] | length(@)' \
-            --raw-output 2>"$RUNNER_TEMP/list_err.txt")
-          if ! [[ "$COUNT" =~ ^[0-9]+$ ]]; then
+            > "$RUNNER_TEMP/list.json" 2> "$RUNNER_TEMP/list_err.txt"
+          RC=$?
+          if [ "$RC" -ne 0 ]; then
             MSG=$(head -c 600 "$RUNNER_TEMP/list_err.txt")
+            echo "Erreur OCI (liste des instances) : $MSG"
             "$RUNNER_TEMP/notify.sh" "⚠️ Erreur OCI (liste des instances) :
           $MSG"
             exit 1
           fi
+          COUNT=$(python3 - "$RUNNER_TEMP/list.json" <<'PY'
+          import json, sys
+          raw = open(sys.argv[1]).read().strip()
+          data = json.loads(raw).get("data", []) if raw else []
+          print(sum(1 for i in data
+                    if i.get("shape") == "VM.Standard.A1.Flex"
+                    and i.get("lifecycle-state") != "TERMINATED"))
+          PY
+          )
           if [ "$COUNT" -gt 0 ]; then
             "$RUNNER_TEMP/notify.sh" "⏹️ Une instance A1 existe déjà : l'automatisation est arrêtée."
             gh workflow disable "Catch OCI A1" --repo "${{ github.repository }}" || true
